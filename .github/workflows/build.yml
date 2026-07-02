@@ -1,0 +1,107 @@
+name: Build nanobot-portable
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*', 'V*']
+  workflow_dispatch:
+
+env:
+  STAGING: staged
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Python 3.13.2 embedded
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.13.2/python-3.13.2-embed-amd64.zip" -OutFile python-embed.zip
+
+      - name: Extract embedded Python into nanobot-ai
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:STAGING\nanobot-ai" -Force
+          Expand-Archive -Path python-embed.zip -DestinationPath "$env:STAGING\nanobot-ai"
+
+      - name: Enable import site
+        shell: pwsh
+        run: |
+          $pth = "$env:STAGING\nanobot-ai\python313._pth"
+          (Get-Content $pth) -replace '#import site', 'import site' | Set-Content $pth
+
+      - name: Install pip
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://bootstrap.pypa.io/get-pip.py" -OutFile get-pip.py
+          & "$env:STAGING\nanobot-ai\python" get-pip.py
+
+      - name: Install nanobot-ai
+        shell: pwsh
+        run: |
+          & "$env:STAGING\nanobot-ai\python" -m pip install nanobot-ai --no-warn-script-location
+
+      - name: Clean __pycache__
+        shell: pwsh
+        run: |
+          Get-ChildItem -Path "$env:STAGING\nanobot-ai" -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
+
+      - name: Create launcher scripts
+        shell: pwsh
+        run: |
+          @"
+          @echo off
+          "%~dp0nanobot-ai\python.exe" -m nanobot onboard
+          pause
+          "@ > "$env:STAGING\setup.bat"
+          
+          @"
+          @echo off
+          "%~dp0nanobot-ai\python.exe" -m nanobot gateway
+          
+          if %ERRORLEVEL% equ 0 (
+            echo Bye~
+          ) else (
+            echo Error happend!
+            pause
+          )
+          "@ > "$env:STAGING\start-gateway.bat"
+
+          @"
+          @echo off
+          start "nanobot" cmd /k "set Path=%~dp0nanobot-ai;%%Path%% && "%~dp0nanobot-ai\python.exe" -m nanobot --help"
+          "@ > "$env:STAGING\start-shell.bat"
+
+      - name: Copy Readme.md to staging
+        shell: pwsh
+        run: |
+          Copy-Item -Path "Readme.md" -Destination "$env:STAGING\Readme.md"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nanobot-portable
+          path: ${{ env.STAGING }}
+          retention-days: 7
+
+      - name: Package for release
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "$env:STAGING\*" -DestinationPath nanobot-portable-${{ github.ref_name }}.zip
+
+      - name: Create release
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            --title "${{ github.ref_name }}" `
+            --generate-notes `
+            nanobot-portable-${{ github.ref_name }}.zip
